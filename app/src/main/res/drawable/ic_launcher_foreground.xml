@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Main vertical Git branch stem (left) -->
+    <path
+        android:pathData="M38,38 L38,70"
+        android:strokeLineCap="round"
+        android:strokeWidth="5.2">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="38"
+                android:endY="72"
+                android:startX="38"
+                android:startY="36"
+                android:type="linear">
+                <item android:color="#79C0FF" android:offset="0.0" />
+                <item android:color="#38BDF8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Curved Git Pull arc pulling trending node into main branch -->
+    <path
+        android:pathData="M69,50 C69,63 58,69 44,71"
+        android:strokeLineCap="round"
+        android:strokeWidth="5.2">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="44"
+                android:endY="71"
+                android:startX="69"
+                android:startY="50"
+                android:type="linear">
+                <item android:color="#FFB830" android:offset="0.0" />
+                <item android:color="#58A6FF" android:offset="0.65" />
+                <item android:color="#38BDF8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Pull Arrow Chevron on the curve -->
+    <path
+        android:pathData="M51,64 L44,71 L52,75"
+        android:strokeColor="#79C0FF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4.2" />
+
+    <!-- Top-Left Git Commit Node (outer ring + dark core) -->
+    <path
+        android:fillColor="#0D1117"
+        android:pathData="M38,35 m-6.8,0 a6.8,6.8 0,1 1,13.6 0 a6.8,6.8 0,1 1,-13.6 0"
+        android:strokeColor="#79C0FF"
+        android:strokeWidth="4.4" />
+
+    <!-- Bottom-Left Git Commit Node (outer ring + dark core) -->
+    <path
+        android:fillColor="#0D1117"
+        android:pathData="M38,73 m-6.8,0 a6.8,6.8 0,1 1,13.6 0 a6.8,6.8 0,1 1,-13.6 0"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="4.4" />
+
+    <!-- Trending Flame / Hot Spark crowning the pull branch (top-right) -->
+    <path android:pathData="M68.5,25.5 C68.5,25.5 79.5,33.5 79.5,43 C79.5,49.5 74.5,54.5 68.5,54.5 C62.5,54.5 57.5,49.5 57.5,43 C57.5,39.2 59.3,35.8 61.5,33.5 C61.2,36.2 62.6,38.2 64.5,38.8 C63.8,33.5 65.5,28.8 68.5,25.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="68.5"
+                android:endY="55"
+                android:startX="68.5"
+                android:startY="25"
+                android:type="linear">
+                <item android:color="#FFD166" android:offset="0.0" />
+                <item android:color="#FF8C32" android:offset="0.5" />
+                <item android:color="#FF4D2E" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Inner Bright Star Core inside the Flame -->
+    <path
+        android:fillColor="#FFF4D2"
+        android:pathData="M68.5,38 L70.2,42.3 L74.5,44 L70.2,45.7 L68.5,50 L66.8,45.7 L62.5,44 L66.8,42.3 Z" />
+</vector>

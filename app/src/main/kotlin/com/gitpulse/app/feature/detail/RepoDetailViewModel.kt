@@ -1,0 +1,148 @@
+package com.gitpulse.app.feature.detail
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.gitpulse.app.data.model.AuthState
+import com.gitpulse.app.data.model.RepoDetail
+import com.gitpulse.app.data.repository.AuthRepository
+import com.gitpulse.app.data.repository.ReadHistoryRepository
+import com.gitpulse.app.data.repository.RepoDetailRepository
+import com.gitpulse.app.data.repository.StarRepository
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class RepoDetailUiState(
+    val owner: String = "",
+    val repo: String = "",
+    val detail: RepoDetail? = null,
+    val readmeHtml: String? = null,
+    val isStarred: Boolean = false,
+    val isLoading: Boolean = true,
+    val errorMessage: String? = null,
+    val snackbarMessage: String? = null,
+    val promptLogin: Boolean = false
+)
+
+@HiltViewModel
+class RepoDetailViewModel @Inject constructor(
+    private val detailRepository: RepoDetailRepository,
+    private val authRepository: AuthRepository,
+    private val starRepository: StarRepository,
+    private val readHistoryRepository: ReadHistoryRepository
+) : ViewModel() {
+
+    private val currentTarget = MutableStateFlow<Pair<String, String>?>(null)
+    private val detail = MutableStateFlow<RepoDetail?>(null)
+    private val readmeHtml = MutableStateFlow<String?>(null)
+    private val isLoading = MutableStateFlow(true)
+    private val errorMessage = MutableStateFlow<String?>(null)
+    private val snackbarMessage = MutableStateFlow<String?>(null)
+    private val promptLogin = MutableStateFlow(false)
+
+    val uiState: StateFlow<RepoDetailUiState> = combine(
+        currentTarget,
+        detail,
+        readmeHtml,
+        starRepository.starredFullNames,
+        isLoading,
+        errorMessage,
+        snackbarMessage,
+        promptLogin
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val target = values[0] as Pair<String, String>?
+        val owner = target?.first.orEmpty()
+        val repo = target?.second.orEmpty()
+        @Suppress("UNCHECKED_CAST")
+        val starredSet = values[3] as Set<String>
+        val fullKey = "$owner/$repo".lowercase()
+        RepoDetailUiState(
+            owner = owner,
+            repo = repo,
+            detail = values[1] as RepoDetail?,
+            readmeHtml = values[2] as String?,
+            isStarred = fullKey in starredSet,
+            isLoading = values[4] as Boolean,
+            errorMessage = values[5] as String?,
+            snackbarMessage = values[6] as String?,
+            promptLogin = values[7] as Boolean
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = RepoDetailUiState()
+    )
+
+    fun load(owner: String, repo: String) {
+        val target = owner to repo
+        viewModelScope.launch {
+            readHistoryRepository.markAsRead(owner, repo)
+        }
+        if (currentTarget.value == target && detail.value != null) return
+        currentTarget.value = target
+        fetch(owner, repo)
+    }
+
+    fun retry() {
+        val (owner, repo) = currentTarget.value ?: return
+        fetch(owner, repo)
+    }
+
+    private fun fetch(owner: String, repo: String) {
+        viewModelScope.launch {
+            isLoading.value = true
+            errorMessage.value = null
+            detail.value = null
+            readmeHtml.value = null
+            detailRepository.fetchRepoDetailAndReadme(owner, repo)
+                .onSuccess { bundle ->
+                    detail.value = bundle.detail
+                    readmeHtml.value = bundle.readmeHtml
+                }
+                .onFailure { e ->
+                    errorMessage.value = e.localizedMessage ?: "加载仓库详情失败"
+                }
+            isLoading.value = false
+        }
+    }
+
+    fun toggleStar() {
+        val (owner, repo) = currentTarget.value ?: return
+        if (authRepository.authState.value !is AuthState.LoggedIn) {
+            promptLogin.value = true
+            snackbarMessage.value = "请先登录 GitHub 账号后再 Star"
+            return
+        }
+        viewModelScope.launch {
+            starRepository.toggleStar(owner, repo)
+                .onSuccess { nowStarred ->
+                    promptLogin.value = false
+                    snackbarMessage.value = if (nowStarred) {
+                        "已 Star $owner/$repo"
+                    } else {
+                        "已取消 Star $owner/$repo"
+                    }
+                }
+                .onFailure { e ->
+                    promptLogin.value = false
+                    snackbarMessage.value = e.localizedMessage ?: "操作失败"
+                }
+        }
+    }
+
+    fun showMessage(msg: String) {
+        promptLogin.value = false
+        snackbarMessage.value = msg
+    }
+
+    fun consumeSnackbar() {
+        snackbarMessage.value = null
+        promptLogin.value = false
+    }
+}
