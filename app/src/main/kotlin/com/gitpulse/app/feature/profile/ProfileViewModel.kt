@@ -2,9 +2,11 @@ package com.gitpulse.app.feature.profile
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gitpulse.app.core.ai.AiConfig
 import com.gitpulse.app.data.model.AuthState
 import com.gitpulse.app.data.model.DeviceCodeSession
 import com.gitpulse.app.data.model.StarredRepo
+import com.gitpulse.app.data.repository.AiSummaryRepository
 import com.gitpulse.app.data.repository.AuthRepository
 import com.gitpulse.app.data.repository.StarRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -28,13 +30,18 @@ data class ProfileUiState(
     val isSubmittingAuth: Boolean = false,
     val authError: String? = null,
     val statusMessage: String? = null,
-    val initialClientId: String = ""
+    val initialClientId: String = "",
+    val initialClientSecret: String = "",
+    val pendingWebAuthUrl: String? = null,
+    val aiConfig: AiConfig = AiConfig(),
+    val isTestingAi: Boolean = false
 )
 
 @HiltViewModel
 class ProfileViewModel @Inject constructor(
     private val authRepository: AuthRepository,
-    private val starRepository: StarRepository
+    private val starRepository: StarRepository,
+    private val aiSummaryRepository: AiSummaryRepository
 ) : ViewModel() {
 
     private val isRefreshingStarred = MutableStateFlow(false)
@@ -44,8 +51,21 @@ class ProfileViewModel @Inject constructor(
     private val authError = MutableStateFlow<String?>(null)
     private val statusMessage = MutableStateFlow<String?>(null)
     private val initialClientId = MutableStateFlow(authRepository.defaultClientId)
+    private val initialClientSecret = MutableStateFlow(authRepository.defaultClientSecret)
+    private val pendingWebAuthUrl = MutableStateFlow<String?>(null)
+    private val isTestingAi = MutableStateFlow(false)
 
     private var pollingJob: Job? = null
+
+    private val oauthAuxFlow = combine(
+        initialClientId,
+        initialClientSecret,
+        pendingWebAuthUrl,
+        aiSummaryRepository.configFlow,
+        isTestingAi
+    ) { cid, csec, url, aiCfg, testing ->
+        OAuthAndAiBundle(cid, csec, url, aiCfg, testing)
+    }
 
     val uiState: StateFlow<ProfileUiState> = combine(
         authRepository.authState,
@@ -56,11 +76,12 @@ class ProfileViewModel @Inject constructor(
         isSubmittingAuth,
         authError,
         statusMessage,
-        initialClientId
+        oauthAuxFlow
     ) { values ->
         val auth = values[0] as AuthState
         @Suppress("UNCHECKED_CAST")
         val starred = values[1] as List<StarredRepo>
+        val aux = values[8] as OAuthAndAiBundle
         ProfileUiState(
             authState = auth,
             starredRepos = starred,
@@ -71,7 +92,11 @@ class ProfileViewModel @Inject constructor(
             isSubmittingAuth = values[5] as Boolean,
             authError = values[6] as String?,
             statusMessage = values[7] as String?,
-            initialClientId = values[8] as String
+            initialClientId = aux.clientId,
+            initialClientSecret = aux.clientSecret,
+            pendingWebAuthUrl = aux.webAuthUrl,
+            aiConfig = aux.aiConfig,
+            isTestingAi = aux.isTestingAi
         )
     }.stateIn(
         scope = viewModelScope,
@@ -81,9 +106,17 @@ class ProfileViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            val saved = authRepository.savedCustomClientId.first()
-            if (saved.isNotBlank()) {
-                initialClientId.value = saved
+            val savedId = authRepository.savedCustomClientId.first()
+            if (savedId.isNotBlank()) initialClientId.value = savedId
+            val savedSecret = authRepository.savedCustomClientSecret.first()
+            if (savedSecret.isNotBlank()) initialClientSecret.value = savedSecret
+        }
+        viewModelScope.launch {
+            authRepository.callbackMessage.collect { msg ->
+                if (!msg.isNullOrBlank()) {
+                    statusMessage.value = msg
+                    authRepository.consumeCallbackMessage()
+                }
             }
         }
         viewModelScope.launch {
@@ -92,6 +125,23 @@ class ProfileViewModel @Inject constructor(
                 refreshStarred()
             }
         }
+    }
+
+    fun startWebOAuth(clientId: String, clientSecret: String) {
+        viewModelScope.launch {
+            authError.value = null
+            authRepository.buildWebOAuthAuthorizeUrl(clientId, clientSecret)
+                .onSuccess { url ->
+                    pendingWebAuthUrl.value = url
+                }
+                .onFailure { e ->
+                    authError.value = e.localizedMessage ?: "无法发起浏览器授权"
+                }
+        }
+    }
+
+    fun consumeWebAuthUrl() {
+        pendingWebAuthUrl.value = null
     }
 
     fun startDeviceFlow(clientId: String) {
@@ -155,6 +205,32 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
+    fun saveAiConfig(config: AiConfig) {
+        viewModelScope.launch {
+            aiSummaryRepository.saveConfig(config)
+            statusMessage.value = if (config.isConfigured) {
+                "大模型配置已加密保存（${config.model}）"
+            } else {
+                "已保存（填入 API Key 后即可启用 AI 翻译与总结）"
+            }
+        }
+    }
+
+    fun testAiConnection(config: AiConfig) {
+        viewModelScope.launch {
+            isTestingAi.value = true
+            aiSummaryRepository.saveConfig(config)
+            aiSummaryRepository.testConnection(config)
+                .onSuccess { reply ->
+                    statusMessage.value = "大模型连接成功：$reply"
+                }
+                .onFailure { e ->
+                    statusMessage.value = "连接失败：${e.localizedMessage ?: "请检查 Base URL / Model / Key"}"
+                }
+            isTestingAi.value = false
+        }
+    }
+
     fun logout() {
         pollingJob?.cancel()
         viewModelScope.launch {
@@ -204,4 +280,12 @@ class ProfileViewModel @Inject constructor(
     fun clearStatusMessage() {
         statusMessage.value = null
     }
+
+    private data class OAuthAndAiBundle(
+        val clientId: String,
+        val clientSecret: String,
+        val webAuthUrl: String?,
+        val aiConfig: AiConfig,
+        val isTestingAi: Boolean
+    )
 }

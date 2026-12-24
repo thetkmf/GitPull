@@ -39,11 +39,13 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -80,6 +82,8 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import com.gitpulse.app.core.ai.AiConfig
+import com.gitpulse.app.core.ai.AiProviderPreset
 import com.gitpulse.app.core.ui.AppLayoutType
 import com.gitpulse.app.core.ui.BrowserLauncher
 import com.gitpulse.app.data.model.AuthState
@@ -108,12 +112,18 @@ fun ProfileScreen(
         viewModel.clearStatusMessage()
     }
 
+    LaunchedEffect(state.pendingWebAuthUrl) {
+        val url = state.pendingWebAuthUrl ?: return@LaunchedEffect
+        BrowserLauncher.openUrl(context, url)
+        viewModel.consumeWebAuthUrl()
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(
                 title = {
                     Text(
-                        text = "我的 GitHub",
+                        text = "我的与设置",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
@@ -138,14 +148,20 @@ fun ProfileScreen(
                 }
 
                 AuthState.LoggedOut -> {
-                    LoginContent(
+                    LoginAndSettingsContent(
                         initialClientId = state.initialClientId,
+                        initialClientSecret = state.initialClientSecret,
                         deviceSession = state.deviceSession,
                         isSubmitting = state.isSubmittingAuth,
                         errorMessage = state.authError,
+                        aiConfig = state.aiConfig,
+                        isTestingAi = state.isTestingAi,
+                        onStartWebOAuth = viewModel::startWebOAuth,
                         onStartDeviceFlow = viewModel::startDeviceFlow,
                         onCancelDeviceFlow = viewModel::cancelDeviceFlow,
-                        onLoginWithPat = viewModel::loginWithPat
+                        onLoginWithPat = viewModel::loginWithPat,
+                        onSaveAiConfig = viewModel::saveAiConfig,
+                        onTestAiConnection = viewModel::testAiConnection
                     )
                 }
 
@@ -156,12 +172,16 @@ fun ProfileScreen(
                         isRefreshing = state.isRefreshingStarred,
                         isLoadingMore = state.isLoadingMoreStarred,
                         canLoadMore = state.canLoadMoreStarred,
+                        aiConfig = state.aiConfig,
+                        isTestingAi = state.isTestingAi,
                         layoutType = layoutType,
                         onRefresh = viewModel::refreshStarred,
                         onLoadMore = viewModel::loadMoreStarred,
                         onOpenRepo = { onOpenRepo(it.owner, it.name) },
                         onOpenProfile = { BrowserLauncher.openUrl(context, auth.user.htmlUrl) },
-                        onUnstar = viewModel::unstar
+                        onUnstar = viewModel::unstar,
+                        onSaveAiConfig = viewModel::saveAiConfig,
+                        onTestAiConnection = viewModel::testAiConnection
                     )
                 }
             }
@@ -177,30 +197,37 @@ fun ProfileScreen(
 }
 
 @Composable
-private fun LoginContent(
+private fun LoginAndSettingsContent(
     initialClientId: String,
+    initialClientSecret: String,
     deviceSession: DeviceCodeSession?,
     isSubmitting: Boolean,
     errorMessage: String?,
+    aiConfig: AiConfig,
+    isTestingAi: Boolean,
+    onStartWebOAuth: (String, String) -> Unit,
     onStartDeviceFlow: (String) -> Unit,
     onCancelDeviceFlow: () -> Unit,
-    onLoginWithPat: (String) -> Unit
+    onLoginWithPat: (String) -> Unit,
+    onSaveAiConfig: (AiConfig) -> Unit,
+    onTestAiConnection: (AiConfig) -> Unit
 ) {
     val context = LocalContext.current
-    var loginMethod by rememberSaveable { mutableIntStateOf(0) } // 0: OAuth Device Flow, 1: PAT
+    var loginMethod by rememberSaveable { mutableIntStateOf(0) } // 0: DeepLink OAuth, 1: Device Flow, 2: PAT
     var clientId by rememberSaveable(initialClientId) { mutableStateOf(initialClientId) }
+    var clientSecret by rememberSaveable(initialClientSecret) { mutableStateOf(initialClientSecret) }
     var patToken by rememberSaveable { mutableStateOf("") }
 
-    Box(
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        contentAlignment = Alignment.TopCenter
+            .padding(horizontal = 20.dp, vertical = 12.dp)
     ) {
         ElevatedCard(
             modifier = Modifier
-                .widthIn(max = 560.dp)
+                .widthIn(max = 580.dp)
                 .fillMaxWidth(),
             shape = RoundedCornerShape(20.dp)
         ) {
@@ -212,128 +239,114 @@ private fun LoginContent(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "登录后 API 限额提升至 5,000 次/小时，并支持一键 Star 与同步你的 Star 仓库列表。Token 使用 Android Keystore AES-GCM 本地加密保存。",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "登录后 API 限额提升至 5,000 次/小时，支持一键 Star 与同步我的 Star 列表。所有凭证使用 Android Keystore AES-GCM 本地加密。",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    listOf("OAuth 授权码", "PAT 令牌直登").forEachIndexed { idx, label ->
+                    listOf("自动回跳登录", "设备码登录", "PAT 令牌").forEachIndexed { idx, label ->
                         SegmentedButton(
                             selected = loginMethod == idx,
                             onClick = { loginMethod = idx },
-                            shape = SegmentedButtonDefaults.itemShape(idx, 2),
+                            shape = SegmentedButtonDefaults.itemShape(idx, 3),
                             label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
-                if (loginMethod == 0) {
-                    if (deviceSession != null) {
-                        DeviceCodePendingCard(
-                            session = deviceSession,
-                            onCopyCode = {
-                                copyToClipboard(context, deviceSession.userCode)
-                                Toast.makeText(context, "已复制授权码 ${deviceSession.userCode}", Toast.LENGTH_SHORT).show()
-                            },
-                            onOpenGitHub = {
-                                copyToClipboard(context, deviceSession.userCode)
-                                BrowserLauncher.openUrl(context, deviceSession.verificationUri)
-                            },
-                            onCancel = onCancelDeviceFlow
+                when (loginMethod) {
+                    0 -> {
+                        Text(
+                            text = "在 GitHub OAuth App 设置页将 Redirect URI 改为 gitpull://oauth/callback 并填入 Client Secret，授权完成后浏览器会自动切回 App。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    } else {
-                        var showCustomClientId by rememberSaveable { mutableStateOf(clientId.isBlank()) }
-
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = clientSecret,
+                            onValueChange = { clientSecret = it },
+                            label = { Text("GitHub OAuth Client Secret") },
+                            placeholder = { Text("在 GitHub OAuth App 页面生成并粘贴") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
                         Button(
-                            onClick = { onStartDeviceFlow(clientId) },
-                            enabled = !isSubmitting,
+                            onClick = { onStartWebOAuth(clientId, clientSecret) },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            if (isSubmitting) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                            }
-                            Text("使用 GitHub 账号一键登录")
-                        }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        TextButton(
-                            onClick = { showCustomClientId = !showCustomClientId }
-                        ) {
-                            Text(if (showCustomClientId) "收起高级设置" else "高级：自定义 OAuth Client ID")
-                        }
-
-                        if (showCustomClientId) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            OutlinedTextField(
-                                value = clientId,
-                                onValueChange = { clientId = it },
-                                label = { Text("GitHub OAuth App Client ID") },
-                                placeholder = { Text("例如 Ov23liXXXXXXXXXXXXXX") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            TextButton(
-                                onClick = {
-                                    BrowserLauncher.openUrl(
-                                        context,
-                                        "https://github.com/settings/developers"
-                                    )
-                                }
-                            ) {
-                                Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("去 GitHub 创建 OAuth App（开启 Device Flow）")
-                            }
-                        }
-                    }
-                } else {
-                    OutlinedTextField(
-                        value = patToken,
-                        onValueChange = { patToken = it },
-                        label = { Text("GitHub Personal Access Token") },
-                        placeholder = { Text("ghp_xxxx 或 github_pat_xxxx") },
-                        leadingIcon = { Icon(Icons.Outlined.Key, contentDescription = null) },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    TextButton(
-                        onClick = {
-                            BrowserLauncher.openUrl(
-                                context,
-                                "https://github.com/settings/tokens/new?description=GitPulse&scopes=read:user,public_repo"
-                            )
-                        }
-                    ) {
-                        Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("去 GitHub 一键生成 Token（已预选权限）")
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Button(
-                        onClick = { onLoginWithPat(patToken) },
-                        enabled = !isSubmitting && patToken.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        if (isSubmitting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp
-                            )
+                            Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
+                            Text("打开 GitHub 授权（完成后自动返回）")
                         }
-                        Text("使用 Token 登录")
+                    }
+
+                    1 -> {
+                        if (deviceSession != null) {
+                            DeviceCodePendingCard(
+                                session = deviceSession,
+                                onCopyCode = {
+                                    copyToClipboard(context, deviceSession.userCode)
+                                    Toast.makeText(context, "已复制授权码 ${deviceSession.userCode}", Toast.LENGTH_SHORT).show()
+                                },
+                                onOpenGitHub = {
+                                    copyToClipboard(context, deviceSession.userCode)
+                                    BrowserLauncher.openUrl(context, deviceSession.verificationUri)
+                                },
+                                onCancel = onCancelDeviceFlow
+                            )
+                        } else {
+                            Button(
+                                onClick = { onStartDeviceFlow(clientId) },
+                                enabled = !isSubmitting,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (isSubmitting) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                }
+                                Text("获取 8 位设备授权码（无需 Secret）")
+                            }
+                        }
+                    }
+
+                    else -> {
+                        OutlinedTextField(
+                            value = patToken,
+                            onValueChange = { patToken = it },
+                            label = { Text("GitHub Personal Access Token") },
+                            placeholder = { Text("ghp_xxxx 或 github_pat_xxxx") },
+                            leadingIcon = { Icon(Icons.Outlined.Key, contentDescription = null) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        TextButton(
+                            onClick = {
+                                BrowserLauncher.openUrl(
+                                    context,
+                                    "https://github.com/settings/tokens/new?description=GitPull&scopes=read:user,public_repo"
+                                )
+                            }
+                        ) {
+                            Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("去 GitHub 一键生成 Token")
+                        }
+                        Button(
+                            onClick = { onLoginWithPat(patToken) },
+                            enabled = !isSubmitting && patToken.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("使用 Token 登录")
+                        }
                     }
                 }
 
@@ -350,6 +363,149 @@ private fun LoginContent(
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.padding(12.dp)
                         )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        AiSettingsCard(
+            config = aiConfig,
+            isTesting = isTestingAi,
+            onSave = onSaveAiConfig,
+            onTest = onTestAiConnection,
+            modifier = Modifier
+                .widthIn(max = 580.dp)
+                .fillMaxWidth()
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiSettingsCard(
+    config: AiConfig,
+    isTesting: Boolean,
+    onSave: (AiConfig) -> Unit,
+    onTest: (AiConfig) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by rememberSaveable { mutableStateOf(!config.isConfigured) }
+    var selectedPreset by remember(config.preset) { mutableStateOf(config.preset) }
+    var baseUrl by remember(config.baseUrl) { mutableStateOf(config.baseUrl) }
+    var model by remember(config.model) { mutableStateOf(config.model) }
+    var apiKey by remember(config.apiKey) { mutableStateOf(config.apiKey) }
+
+    ElevatedCard(
+        modifier = modifier,
+        shape = RoundedCornerShape(20.dp)
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "AI 大模型配置（翻译与汇总）",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (config.isConfigured) {
+                            "已启用：${config.preset.label} · ${config.model}"
+                        } else {
+                            "未配置 API Key · 点击展开配置"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "收起" else "配置")
+                }
+            }
+
+            if (expanded) {
+                Spacer(modifier = Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AiProviderPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = selectedPreset == preset,
+                            onClick = {
+                                selectedPreset = preset
+                                if (preset != AiProviderPreset.CUSTOM) {
+                                    baseUrl = preset.defaultBaseUrl
+                                    model = preset.defaultModel
+                                }
+                            },
+                            label = { Text(preset.label) }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = baseUrl,
+                    onValueChange = { baseUrl = it },
+                    label = { Text("Base URL（OpenAI 兼容端点）") },
+                    placeholder = { Text("https://api.deepseek.com/v1") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = model,
+                    onValueChange = { model = it },
+                    label = { Text("模型名称（Model）") },
+                    placeholder = { Text("deepseek-chat / qwen-plus / gemini-2.5-flash") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = { Text("API Key（本地 AES-GCM 加密存储）") },
+                    placeholder = { Text("sk-...") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            onSave(AiConfig(selectedPreset, baseUrl, model, apiKey))
+                            expanded = false
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("保存配置")
+                    }
+                    OutlinedButton(
+                        onClick = { onTest(AiConfig(selectedPreset, baseUrl, model, apiKey)) },
+                        enabled = !isTesting && apiKey.isNotBlank() && baseUrl.isNotBlank(),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (isTesting) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Text("测试连接")
                     }
                 }
             }
@@ -425,12 +581,16 @@ private fun LoggedInContent(
     isRefreshing: Boolean,
     isLoadingMore: Boolean,
     canLoadMore: Boolean,
+    aiConfig: AiConfig,
+    isTestingAi: Boolean,
     layoutType: AppLayoutType,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onOpenRepo: (StarredRepo) -> Unit,
     onOpenProfile: () -> Unit,
-    onUnstar: (StarredRepo) -> Unit
+    onUnstar: (StarredRepo) -> Unit,
+    onSaveAiConfig: (AiConfig) -> Unit,
+    onTestAiConnection: (AiConfig) -> Unit
 ) {
     val horizontalPadding = if (layoutType == AppLayoutType.COMPACT) 16.dp else 24.dp
 
@@ -454,6 +614,15 @@ private fun LoggedInContent(
             ) {
                 item(key = "user_header", span = StaggeredGridItemSpan.FullLine) {
                     UserHeaderCard(user = user, onOpenProfile = onOpenProfile)
+                }
+                item(key = "ai_settings", span = StaggeredGridItemSpan.FullLine) {
+                    AiSettingsCard(
+                        config = aiConfig,
+                        isTesting = isTestingAi,
+                        onSave = onSaveAiConfig,
+                        onTest = onTestAiConnection,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
                 item(key = "starred_title", span = StaggeredGridItemSpan.FullLine) {
                     SectionTitle(count = starredRepos.size, isRefreshing = isRefreshing)
@@ -484,6 +653,15 @@ private fun LoggedInContent(
             ) {
                 item(key = "user_header") {
                     UserHeaderCard(user = user, onOpenProfile = onOpenProfile)
+                }
+                item(key = "ai_settings") {
+                    AiSettingsCard(
+                        config = aiConfig,
+                        isTesting = isTestingAi,
+                        onSave = onSaveAiConfig,
+                        onTest = onTestAiConnection,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
                 item(key = "starred_title") {
                     SectionTitle(count = starredRepos.size, isRefreshing = isRefreshing)

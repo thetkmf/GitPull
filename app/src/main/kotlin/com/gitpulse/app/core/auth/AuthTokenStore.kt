@@ -23,6 +23,7 @@ class AuthTokenStore @Inject constructor(
 ) {
     private val tokenKey = stringPreferencesKey("encrypted_access_token")
     private val customClientIdKey = stringPreferencesKey("custom_oauth_client_id")
+    private val encryptedClientSecretKey = stringPreferencesKey("encrypted_oauth_client_secret")
     private val cachedToken = AtomicReference<String?>(null)
 
     val tokenFlow: Flow<String?> = context.authDataStore.data.map { prefs ->
@@ -33,6 +34,10 @@ class AuthTokenStore @Inject constructor(
 
     val customClientIdFlow: Flow<String> = context.authDataStore.data.map { prefs ->
         prefs[customClientIdKey].orEmpty()
+    }
+
+    val customClientSecretFlow: Flow<String> = context.authDataStore.data.map { prefs ->
+        prefs[encryptedClientSecretKey]?.let { crypto.decrypt(it) }.orEmpty()
     }
 
     fun getTokenBlocking(): String? = cachedToken.get()
@@ -61,6 +66,17 @@ class AuthTokenStore @Inject constructor(
     suspend fun saveCustomClientId(clientId: String) {
         context.authDataStore.edit { prefs ->
             prefs[customClientIdKey] = clientId.trim()
+        }
+    }
+
+    suspend fun saveCustomClientSecret(clientSecret: String) {
+        val clean = clientSecret.trim()
+        context.authDataStore.edit { prefs ->
+            if (clean.isBlank()) {
+                prefs.remove(encryptedClientSecretKey)
+            } else {
+                prefs[encryptedClientSecretKey] = crypto.encrypt(clean)
+            }
         }
     }
 }

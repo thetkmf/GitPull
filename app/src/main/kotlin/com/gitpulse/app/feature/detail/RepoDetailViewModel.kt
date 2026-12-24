@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gitpulse.app.data.model.AuthState
 import com.gitpulse.app.data.model.RepoDetail
+import com.gitpulse.app.data.repository.AiRepoSummary
+import com.gitpulse.app.data.repository.AiSummaryRepository
 import com.gitpulse.app.data.repository.AuthRepository
 import com.gitpulse.app.data.repository.ReadHistoryRepository
 import com.gitpulse.app.data.repository.RepoDetailRepository
@@ -13,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -23,6 +26,10 @@ data class RepoDetailUiState(
     val detail: RepoDetail? = null,
     val readmeHtml: String? = null,
     val isStarred: Boolean = false,
+    val aiConfigured: Boolean = false,
+    val aiSummary: AiRepoSummary? = null,
+    val isSummarizing: Boolean = false,
+    val aiError: String? = null,
     val isLoading: Boolean = true,
     val errorMessage: String? = null,
     val snackbarMessage: String? = null,
@@ -34,7 +41,8 @@ class RepoDetailViewModel @Inject constructor(
     private val detailRepository: RepoDetailRepository,
     private val authRepository: AuthRepository,
     private val starRepository: StarRepository,
-    private val readHistoryRepository: ReadHistoryRepository
+    private val readHistoryRepository: ReadHistoryRepository,
+    private val aiSummaryRepository: AiSummaryRepository
 ) : ViewModel() {
 
     private val currentTarget = MutableStateFlow<Pair<String, String>?>(null)
@@ -44,12 +52,24 @@ class RepoDetailViewModel @Inject constructor(
     private val errorMessage = MutableStateFlow<String?>(null)
     private val snackbarMessage = MutableStateFlow<String?>(null)
     private val promptLogin = MutableStateFlow(false)
+    private val isSummarizing = MutableStateFlow(false)
+    private val aiError = MutableStateFlow<String?>(null)
+
+    private val aiAuxFlow = combine(
+        aiSummaryRepository.configFlow.map { it.isConfigured },
+        aiSummaryRepository.summariesMapFlow,
+        isSummarizing,
+        aiError
+    ) { cfg, map, loading, err ->
+        DetailAiBundle(cfg, map, loading, err)
+    }
 
     val uiState: StateFlow<RepoDetailUiState> = combine(
         currentTarget,
         detail,
         readmeHtml,
         starRepository.starredFullNames,
+        aiAuxFlow,
         isLoading,
         errorMessage,
         snackbarMessage,
@@ -61,6 +81,7 @@ class RepoDetailViewModel @Inject constructor(
         val repo = target?.second.orEmpty()
         @Suppress("UNCHECKED_CAST")
         val starredSet = values[3] as Set<String>
+        val ai = values[4] as DetailAiBundle
         val fullKey = "$owner/$repo".lowercase()
         RepoDetailUiState(
             owner = owner,
@@ -68,10 +89,14 @@ class RepoDetailViewModel @Inject constructor(
             detail = values[1] as RepoDetail?,
             readmeHtml = values[2] as String?,
             isStarred = fullKey in starredSet,
-            isLoading = values[4] as Boolean,
-            errorMessage = values[5] as String?,
-            snackbarMessage = values[6] as String?,
-            promptLogin = values[7] as Boolean
+            aiConfigured = ai.configured,
+            aiSummary = ai.summaries[fullKey],
+            isSummarizing = ai.isLoading,
+            aiError = ai.error,
+            isLoading = values[5] as Boolean,
+            errorMessage = values[6] as String?,
+            snackbarMessage = values[7] as String?,
+            promptLogin = values[8] as Boolean
         )
     }.stateIn(
         scope = viewModelScope,
@@ -136,6 +161,26 @@ class RepoDetailViewModel @Inject constructor(
         }
     }
 
+    fun summarizeReadme(forceRefresh: Boolean = false) {
+        val currentDetail = detail.value ?: return
+        if (isSummarizing.value) return
+        viewModelScope.launch {
+            isSummarizing.value = true
+            aiError.value = null
+            aiSummaryRepository.summarizeDetailReadme(
+                owner = currentDetail.owner,
+                repo = currentDetail.name,
+                language = currentDetail.language,
+                description = currentDetail.description,
+                readmeHtml = readmeHtml.value,
+                forceRefresh = forceRefresh
+            ).onFailure { e ->
+                aiError.value = e.localizedMessage ?: "AI 汇总失败"
+            }
+            isSummarizing.value = false
+        }
+    }
+
     fun showMessage(msg: String) {
         promptLogin.value = false
         snackbarMessage.value = msg
@@ -145,4 +190,11 @@ class RepoDetailViewModel @Inject constructor(
         snackbarMessage.value = null
         promptLogin.value = false
     }
+
+    private data class DetailAiBundle(
+        val configured: Boolean,
+        val summaries: Map<String, AiRepoSummary>,
+        val isLoading: Boolean,
+        val error: String?
+    )
 }

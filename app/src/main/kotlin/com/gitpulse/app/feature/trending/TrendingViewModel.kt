@@ -2,10 +2,14 @@ package com.gitpulse.app.feature.trending
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gitpulse.app.core.preferences.TrendingViewMode
+import com.gitpulse.app.core.preferences.UserPreferencesStore
 import com.gitpulse.app.data.model.AuthState
 import com.gitpulse.app.data.model.TrendingLanguage
 import com.gitpulse.app.data.model.TrendingRepo
 import com.gitpulse.app.data.model.TrendingSince
+import com.gitpulse.app.data.repository.AiRepoSummary
+import com.gitpulse.app.data.repository.AiSummaryRepository
 import com.gitpulse.app.data.repository.AuthRepository
 import com.gitpulse.app.data.repository.ReadHistoryRepository
 import com.gitpulse.app.data.repository.StarRepository
@@ -17,16 +21,23 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class TrendingUiState(
     val since: TrendingSince = TrendingSince.DAILY,
     val language: TrendingLanguage = TrendingLanguage.ALL,
+    val viewMode: TrendingViewMode = TrendingViewMode.CARDS,
     val repos: List<TrendingRepo> = emptyList(),
     val starredFullNames: Set<String> = emptySet(),
     val readFullNames: Set<String> = emptySet(),
+    val aiConfigConfigured: Boolean = false,
+    val aiSummaries: Map<String, AiRepoSummary> = emptyMap(),
+    val summarizingRepos: Set<String> = emptySet(),
+    val aiErrors: Map<String, String> = emptyMap(),
     val isLoggedIn: Boolean = false,
     val isRefreshing: Boolean = false,
     val errorMessage: String? = null,
@@ -40,6 +51,8 @@ class TrendingViewModel @Inject constructor(
     private val repository: TrendingRepository,
     private val authRepository: AuthRepository,
     private val starRepository: StarRepository,
+    private val aiSummaryRepository: AiSummaryRepository,
+    private val preferencesStore: UserPreferencesStore,
     readHistoryRepository: ReadHistoryRepository
 ) : ViewModel() {
 
@@ -49,6 +62,8 @@ class TrendingViewModel @Inject constructor(
     private val errorMessage = MutableStateFlow<String?>(null)
     private val snackbarMessage = MutableStateFlow<String?>(null)
     private val promptLogin = MutableStateFlow(false)
+    private val summarizingRepos = MutableStateFlow<Set<String>>(emptySet())
+    private val aiErrors = MutableStateFlow<Map<String, String>>(emptyMap())
 
     private val reposFlow = combine(selectedSince, selectedLanguage) { since, lang ->
         since to lang
@@ -56,12 +71,23 @@ class TrendingViewModel @Inject constructor(
         repository.observeTrending(since, lang)
     }
 
+    private val aiStateFlow = combine(
+        aiSummaryRepository.configFlow.map { it.isConfigured },
+        aiSummaryRepository.summariesMapFlow,
+        summarizingRepos,
+        aiErrors
+    ) { configured, summaries, loadingSet, errors ->
+        AiFeedBundle(configured, summaries, loadingSet, errors)
+    }
+
     val uiState: StateFlow<TrendingUiState> = combine(
         selectedSince,
         selectedLanguage,
+        preferencesStore.trendingViewModeFlow,
         reposFlow,
         starRepository.starredFullNames,
         readHistoryRepository.readFullNames,
+        aiStateFlow,
         authRepository.authState,
         isRefreshing,
         errorMessage,
@@ -69,17 +95,24 @@ class TrendingViewModel @Inject constructor(
         promptLogin
     ) { values ->
         @Suppress("UNCHECKED_CAST")
+        val ai = values[6] as AiFeedBundle
+        @Suppress("UNCHECKED_CAST")
         TrendingUiState(
             since = values[0] as TrendingSince,
             language = values[1] as TrendingLanguage,
-            repos = values[2] as List<TrendingRepo>,
-            starredFullNames = values[3] as Set<String>,
-            readFullNames = values[4] as Set<String>,
-            isLoggedIn = values[5] is AuthState.LoggedIn,
-            isRefreshing = values[6] as Boolean,
-            errorMessage = values[7] as String?,
-            snackbarMessage = values[8] as String?,
-            promptLogin = values[9] as Boolean
+            viewMode = values[2] as TrendingViewMode,
+            repos = values[3] as List<TrendingRepo>,
+            starredFullNames = values[4] as Set<String>,
+            readFullNames = values[5] as Set<String>,
+            aiConfigConfigured = ai.configured,
+            aiSummaries = ai.summaries,
+            summarizingRepos = ai.loadingSet,
+            aiErrors = ai.errors,
+            isLoggedIn = values[7] is AuthState.LoggedIn,
+            isRefreshing = values[8] as Boolean,
+            errorMessage = values[9] as String?,
+            snackbarMessage = values[10] as String?,
+            promptLogin = values[11] as Boolean
         )
     }.stateIn(
         scope = viewModelScope,
@@ -103,6 +136,17 @@ class TrendingViewModel @Inject constructor(
         refresh()
     }
 
+    fun toggleViewMode() {
+        val next = if (uiState.value.viewMode == TrendingViewMode.CARDS) {
+            TrendingViewMode.IMMERSIVE_PAGER
+        } else {
+            TrendingViewMode.CARDS
+        }
+        viewModelScope.launch {
+            preferencesStore.setTrendingViewMode(next)
+        }
+    }
+
     fun refresh() {
         val since = selectedSince.value
         val language = selectedLanguage.value
@@ -114,6 +158,23 @@ class TrendingViewModel @Inject constructor(
                     errorMessage.value = throwable.localizedMessage ?: "加载失败，请检查网络连接"
                 }
             isRefreshing.value = false
+        }
+    }
+
+    fun ensureAiSummary(repo: TrendingRepo, forceRefresh: Boolean = false) {
+        val key = repo.fullName.lowercase()
+        if (!uiState.value.aiConfigConfigured) return
+        if (!forceRefresh && key in uiState.value.aiSummaries) return
+        if (key in summarizingRepos.value) return
+
+        viewModelScope.launch {
+            summarizingRepos.update { it + key }
+            aiErrors.update { it - key }
+            aiSummaryRepository.summarizeTrendingRepo(repo, forceRefresh = forceRefresh)
+                .onFailure { e ->
+                    aiErrors.update { it + (key to (e.localizedMessage ?: "AI 汇总失败")) }
+                }
+            summarizingRepos.update { it - key }
         }
     }
 
@@ -140,8 +201,20 @@ class TrendingViewModel @Inject constructor(
         }
     }
 
+    fun showMessage(msg: String) {
+        promptLogin.value = false
+        snackbarMessage.value = msg
+    }
+
     fun consumeSnackbar() {
         snackbarMessage.value = null
         promptLogin.value = false
     }
+
+    private data class AiFeedBundle(
+        val configured: Boolean,
+        val summaries: Map<String, AiRepoSummary>,
+        val loadingSet: Set<String>,
+        val errors: Map<String, String>
+    )
 }

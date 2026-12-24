@@ -1,5 +1,6 @@
 package com.gitpulse.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -65,6 +66,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleOAuthIntent(intent)
         lifecycleScope.launch {
             authRepository.restoreSession()
             if (authRepository.authState.value is AuthState.LoggedIn) {
@@ -93,6 +95,26 @@ class MainActivity : ComponentActivity() {
                     isDarkTheme = useDarkTheme,
                     onCycleThemeMode = cycleThemeMode
                 )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOAuthIntent(intent)
+    }
+
+    private fun handleOAuthIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "gitpull" && data.host == "oauth" && data.path?.startsWith("/callback") == true) {
+            val code = data.getQueryParameter("code")
+            val state = data.getQueryParameter("state")
+            lifecycleScope.launch {
+                authRepository.handleOAuthDeepLinkCallback(code, state)
+                    .onSuccess {
+                        starRepository.refreshStarred()
+                    }
             }
         }
     }

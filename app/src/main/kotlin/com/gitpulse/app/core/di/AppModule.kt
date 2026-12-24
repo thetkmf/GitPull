@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import com.gitpulse.app.BuildConfig
 import com.gitpulse.app.core.auth.AuthTokenStore
+import com.gitpulse.app.core.database.AiSummaryDao
 import com.gitpulse.app.core.database.GitPulseDatabase
 import com.gitpulse.app.core.database.ReadRepoDao
 import com.gitpulse.app.core.database.TrendingDao
@@ -122,4 +123,9 @@ object AppModule {
     @Singleton
     fun provideReadRepoDao(database: GitPulseDatabase): ReadRepoDao =
         database.readRepoDao()
+
+    @Provides
+    @Singleton
+    fun provideAiSummaryDao(database: GitPulseDatabase): AiSummaryDao =
+        database.aiSummaryDao()
 }

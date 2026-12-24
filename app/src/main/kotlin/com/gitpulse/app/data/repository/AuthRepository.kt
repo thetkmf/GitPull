@@ -13,7 +13,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import java.io.IOException
+import java.net.URLEncoder
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -27,9 +30,87 @@ class AuthRepository @Inject constructor(
     val authState: StateFlow<AuthState> = _authState.asStateFlow()
 
     val savedCustomClientId: Flow<String> = tokenStore.customClientIdFlow
+    val savedCustomClientSecret: Flow<String> = tokenStore.customClientSecretFlow
 
     val defaultClientId: String
         get() = BuildConfig.GITHUB_OAUTH_CLIENT_ID
+
+    val defaultClientSecret: String
+        get() = BuildConfig.GITHUB_OAUTH_CLIENT_SECRET
+
+    @Volatile
+    private var pendingOAuthState: String? = null
+    @Volatile
+    private var pendingOAuthClientId: String? = null
+    @Volatile
+    private var pendingOAuthClientSecret: String? = null
+
+    private val _callbackMessage = MutableStateFlow<String?>(null)
+    val callbackMessage: StateFlow<String?> = _callbackMessage.asStateFlow()
+
+    fun consumeCallbackMessage() {
+        _callbackMessage.value = null
+    }
+
+    suspend fun buildWebOAuthAuthorizeUrl(
+        clientIdInput: String,
+        clientSecretInput: String
+    ): Result<String> = runCatching {
+        val clientId = clientIdInput.trim().ifBlank { defaultClientId }
+        val clientSecret = clientSecretInput.trim()
+            .ifBlank { tokenStore.customClientSecretFlow.first() }
+            .ifBlank { defaultClientSecret }
+        require(clientId.isNotBlank()) { "请先填写 GitHub OAuth Client ID" }
+        require(clientSecret.isNotBlank()) {
+            "浏览器自动跳回登录需要填写 GitHub OAuth Client Secret（在 GitHub OAuth App 设置页点击 Generate a new client secret 获取）"
+        }
+        if (clientId != defaultClientId) tokenStore.saveCustomClientId(clientId)
+        if (clientSecret != defaultClientSecret) tokenStore.saveCustomClientSecret(clientSecret)
+
+        val state = UUID.randomUUID().toString().replace("-", "").take(16)
+        pendingOAuthState = state
+        pendingOAuthClientId = clientId
+        pendingOAuthClientSecret = clientSecret
+
+        val encodedRedirect = URLEncoder.encode(OAUTH_REDIRECT_URI, Charsets.UTF_8.name())
+        val encodedScope = URLEncoder.encode("read:user public_repo", Charsets.UTF_8.name())
+        "https://github.com/login/oauth/authorize?client_id=$clientId&redirect_uri=$encodedRedirect&scope=$encodedScope&state=$state"
+    }
+
+    suspend fun handleOAuthDeepLinkCallback(code: String?, state: String?): Result<GitHubUser> = runCatching {
+        require(!code.isNullOrBlank()) { "未收到 GitHub 授权码" }
+        val expectedState = pendingOAuthState
+        if (expectedState != null && state != expectedState) {
+            throw IOException("安全校验失败（state 不匹配），请重新发起登录")
+        }
+        val clientId = pendingOAuthClientId
+            ?: tokenStore.customClientIdFlow.first().ifBlank { defaultClientId }
+        val clientSecret = pendingOAuthClientSecret
+            ?: tokenStore.customClientSecretFlow.first().ifBlank { defaultClientSecret }
+        require(clientId.isNotBlank() && clientSecret.isNotBlank()) {
+            "缺少 OAuth Client ID 或 Client Secret"
+        }
+        val resp = authService.exchangeCodeForToken(
+            clientId = clientId,
+            clientSecret = clientSecret,
+            code = code,
+            redirectUri = OAUTH_REDIRECT_URI
+        )
+        val token = resp.accessToken
+        if (token.isNullOrBlank()) {
+            throw IOException(resp.errorDescription ?: resp.error ?: "换取 Access Token 失败")
+        }
+        pendingOAuthState = null
+        val user = loginWithPersonalToken(token).getOrThrow()
+        _callbackMessage.value = "GitHub 自动登录成功，欢迎回来 ${user.name}！"
+        user
+    }.onFailure { e ->
+        _callbackMessage.value = e.localizedMessage ?: "GitHub 回调登录失败"
+    }
+
+    companion object {
+        const val OAUTH_REDIRECT_URI = "gitpull://oauth/callback"
+    }
 
     suspend fun restoreSession() {
         val token = tokenStore.loadToken()

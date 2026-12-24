@@ -34,12 +34,14 @@ import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,6 +54,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
@@ -73,6 +76,7 @@ import coil3.compose.AsyncImage
 import com.gitpulse.app.core.ui.AppLayoutType
 import com.gitpulse.app.core.ui.BrowserLauncher
 import com.gitpulse.app.data.model.RepoDetail
+import com.gitpulse.app.data.repository.AiRepoSummary
 import java.util.Locale
 
 private val DetailStarGold = Color(0xFFE3B341)
@@ -223,6 +227,15 @@ fun RepoDetailScreen(
                                 },
                                 onOpenHomepage = { url -> BrowserLauncher.openUrl(context, url) }
                             )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            DetailAiSummaryCard(
+                                aiConfigured = state.aiConfigured,
+                                summary = state.aiSummary,
+                                isSummarizing = state.isSummarizing,
+                                aiError = state.aiError,
+                                onSummarize = { force -> viewModel.summarizeReadme(force) },
+                                onGoConfigure = onNavigateToLogin
+                            )
                         }
                         VerticalDivider()
                         ReadmeContainer(
@@ -255,6 +268,15 @@ fun RepoDetailScreen(
                                     viewModel.showMessage("已复制 git clone 命令")
                                 },
                                 onOpenHomepage = { url -> BrowserLauncher.openUrl(context, url) }
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            DetailAiSummaryCard(
+                                aiConfigured = state.aiConfigured,
+                                summary = state.aiSummary,
+                                isSummarizing = state.isSummarizing,
+                                aiError = state.aiError,
+                                onSummarize = { force -> viewModel.summarizeReadme(force) },
+                                onGoConfigure = onNavigateToLogin
                             )
                         }
                         HorizontalDivider()
@@ -558,6 +580,83 @@ private fun wrapWithGitHubMarkdownCss(bodyHtml: String, isDark: Boolean): String
         <body>$bodyHtml</body>
         </html>
     """.trimIndent()
+}
+
+@Composable
+private fun DetailAiSummaryCard(
+    aiConfigured: Boolean,
+    summary: AiRepoSummary?,
+    isSummarizing: Boolean,
+    aiError: String?,
+    onSummarize: (Boolean) -> Unit,
+    onGoConfigure: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "AI 汇总 README",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                when {
+                    !aiConfigured -> TextButton(onClick = onGoConfigure) {
+                        Text("去配置 Key")
+                    }
+                    isSummarizing -> CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                    summary != null -> TextButton(onClick = { onSummarize(true) }) {
+                        Text("重新汇总")
+                    }
+                    else -> FilledTonalButton(onClick = { onSummarize(false) }) {
+                        Text("一键汇总")
+                    }
+                }
+            }
+
+            if (aiError != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = aiError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            } else if (summary != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = summary.translatedDescription,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                if (summary.summaryPoints.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = summary.summaryPoints,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
 }
 
 private fun copyCloneCommand(context: Context, cloneUrl: String) {
