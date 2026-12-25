@@ -17,7 +17,8 @@ import javax.inject.Singleton
 class TrendingRepository @Inject constructor(
     private val trendingDao: TrendingDao,
     private val trendingParser: GitHubTrendingParser,
-    private val gitHubApiService: GitHubApiService
+    private val gitHubApiService: GitHubApiService,
+    private val starHistoryRepository: StarHistoryRepository
 ) {
     fun observeTrending(
         since: TrendingSince,
@@ -57,6 +58,10 @@ class TrendingRepository @Inject constructor(
             )
         }
         trendingDao.replaceTrending(since.queryValue, language.slug, entities)
+        // 记录当天 Star 快照，积累几天后趋势图可展示真实历史
+        starHistoryRepository.recordSnapshots(
+            repos.map { repo -> repo.fullName to repo.totalStars }
+        )
         entities.size
     }
 

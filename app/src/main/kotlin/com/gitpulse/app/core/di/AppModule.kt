@@ -7,6 +7,8 @@ import com.gitpulse.app.core.auth.AuthTokenStore
 import com.gitpulse.app.core.database.AiSummaryDao
 import com.gitpulse.app.core.database.GitPulseDatabase
 import com.gitpulse.app.core.database.ReadRepoDao
+import com.gitpulse.app.core.database.RepoDetailDao
+import com.gitpulse.app.core.database.StarSnapshotDao
 import com.gitpulse.app.core.database.TrendingDao
 import com.gitpulse.app.core.network.GitHubApiService
 import com.gitpulse.app.core.network.GitHubAuthService
@@ -112,7 +114,9 @@ object AppModule {
             context,
             GitPulseDatabase::class.java,
             "gitpulse.db"
-        ).fallbackToDestructiveMigration(dropAllTables = true).build()
+        ).addMigrations(GitPulseDatabase.MIGRATION_3_4)
+            .fallbackToDestructiveMigration(dropAllTables = true)
+            .build()
 
     @Provides
     @Singleton
@@ -128,4 +132,14 @@ object AppModule {
     @Singleton
     fun provideAiSummaryDao(database: GitPulseDatabase): AiSummaryDao =
         database.aiSummaryDao()
+
+    @Provides
+    @Singleton
+    fun provideRepoDetailDao(database: GitPulseDatabase): RepoDetailDao =
+        database.repoDetailDao()
+
+    @Provides
+    @Singleton
+    fun provideStarSnapshotDao(database: GitPulseDatabase): StarSnapshotDao =
+        database.starSnapshotDao()
 }

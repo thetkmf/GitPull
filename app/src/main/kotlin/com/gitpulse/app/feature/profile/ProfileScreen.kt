@@ -112,12 +112,6 @@ fun ProfileScreen(
         viewModel.clearStatusMessage()
     }
 
-    LaunchedEffect(state.pendingWebAuthUrl) {
-        val url = state.pendingWebAuthUrl ?: return@LaunchedEffect
-        BrowserLauncher.openUrl(context, url)
-        viewModel.consumeWebAuthUrl()
-    }
-
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(
@@ -150,13 +144,11 @@ fun ProfileScreen(
                 AuthState.LoggedOut -> {
                     LoginAndSettingsContent(
                         initialClientId = state.initialClientId,
-                        initialClientSecret = state.initialClientSecret,
                         deviceSession = state.deviceSession,
                         isSubmitting = state.isSubmittingAuth,
                         errorMessage = state.authError,
                         aiConfig = state.aiConfig,
                         isTestingAi = state.isTestingAi,
-                        onStartWebOAuth = viewModel::startWebOAuth,
                         onStartDeviceFlow = viewModel::startDeviceFlow,
                         onCancelDeviceFlow = viewModel::cancelDeviceFlow,
                         onLoginWithPat = viewModel::loginWithPat,
@@ -199,13 +191,11 @@ fun ProfileScreen(
 @Composable
 private fun LoginAndSettingsContent(
     initialClientId: String,
-    initialClientSecret: String,
     deviceSession: DeviceCodeSession?,
     isSubmitting: Boolean,
     errorMessage: String?,
     aiConfig: AiConfig,
     isTestingAi: Boolean,
-    onStartWebOAuth: (String, String) -> Unit,
     onStartDeviceFlow: (String) -> Unit,
     onCancelDeviceFlow: () -> Unit,
     onLoginWithPat: (String) -> Unit,
@@ -213,9 +203,8 @@ private fun LoginAndSettingsContent(
     onTestAiConnection: (AiConfig) -> Unit
 ) {
     val context = LocalContext.current
-    var loginMethod by rememberSaveable { mutableIntStateOf(0) } // 0: DeepLink OAuth, 1: Device Flow, 2: PAT
+    var loginMethod by rememberSaveable { mutableIntStateOf(0) } // 0: 设备码登录（默认）, 1: PAT
     var clientId by rememberSaveable(initialClientId) { mutableStateOf(initialClientId) }
-    var clientSecret by rememberSaveable(initialClientSecret) { mutableStateOf(initialClientSecret) }
     var patToken by rememberSaveable { mutableStateOf("") }
 
     Column(
@@ -247,11 +236,11 @@ private fun LoginAndSettingsContent(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    listOf("自动回跳登录", "设备码登录", "PAT 令牌").forEachIndexed { idx, label ->
+                    listOf("设备码登录", "PAT 令牌").forEachIndexed { idx, label ->
                         SegmentedButton(
                             selected = loginMethod == idx,
                             onClick = { loginMethod = idx },
-                            shape = SegmentedButtonDefaults.itemShape(idx, 3),
+                            shape = SegmentedButtonDefaults.itemShape(idx, 2),
                             label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         )
                     }
@@ -261,33 +250,6 @@ private fun LoginAndSettingsContent(
 
                 when (loginMethod) {
                     0 -> {
-                        Text(
-                            text = "在 GitHub OAuth App 设置页将 Redirect URI 改为 gitpull://oauth/callback 并填入 Client Secret，授权完成后浏览器会自动切回 App。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = clientSecret,
-                            onValueChange = { clientSecret = it },
-                            label = { Text("GitHub OAuth Client Secret") },
-                            placeholder = { Text("在 GitHub OAuth App 页面生成并粘贴") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Button(
-                            onClick = { onStartWebOAuth(clientId, clientSecret) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("打开 GitHub 授权（完成后自动返回）")
-                        }
-                    }
-
-                    1 -> {
                         if (deviceSession != null) {
                             DeviceCodePendingCard(
                                 session = deviceSession,

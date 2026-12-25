@@ -31,8 +31,6 @@ data class ProfileUiState(
     val authError: String? = null,
     val statusMessage: String? = null,
     val initialClientId: String = "",
-    val initialClientSecret: String = "",
-    val pendingWebAuthUrl: String? = null,
     val aiConfig: AiConfig = AiConfig(),
     val isTestingAi: Boolean = false
 )
@@ -51,20 +49,16 @@ class ProfileViewModel @Inject constructor(
     private val authError = MutableStateFlow<String?>(null)
     private val statusMessage = MutableStateFlow<String?>(null)
     private val initialClientId = MutableStateFlow(authRepository.defaultClientId)
-    private val initialClientSecret = MutableStateFlow(authRepository.defaultClientSecret)
-    private val pendingWebAuthUrl = MutableStateFlow<String?>(null)
     private val isTestingAi = MutableStateFlow(false)
 
     private var pollingJob: Job? = null
 
     private val oauthAuxFlow = combine(
         initialClientId,
-        initialClientSecret,
-        pendingWebAuthUrl,
         aiSummaryRepository.configFlow,
         isTestingAi
-    ) { cid, csec, url, aiCfg, testing ->
-        OAuthAndAiBundle(cid, csec, url, aiCfg, testing)
+    ) { cid, aiCfg, testing ->
+        OAuthAndAiBundle(cid, aiCfg, testing)
     }
 
     val uiState: StateFlow<ProfileUiState> = combine(
@@ -93,8 +87,6 @@ class ProfileViewModel @Inject constructor(
             authError = values[6] as String?,
             statusMessage = values[7] as String?,
             initialClientId = aux.clientId,
-            initialClientSecret = aux.clientSecret,
-            pendingWebAuthUrl = aux.webAuthUrl,
             aiConfig = aux.aiConfig,
             isTestingAi = aux.isTestingAi
         )
@@ -108,16 +100,6 @@ class ProfileViewModel @Inject constructor(
         viewModelScope.launch {
             val savedId = authRepository.savedCustomClientId.first()
             if (savedId.isNotBlank()) initialClientId.value = savedId
-            val savedSecret = authRepository.savedCustomClientSecret.first()
-            if (savedSecret.isNotBlank()) initialClientSecret.value = savedSecret
-        }
-        viewModelScope.launch {
-            authRepository.callbackMessage.collect { msg ->
-                if (!msg.isNullOrBlank()) {
-                    statusMessage.value = msg
-                    authRepository.consumeCallbackMessage()
-                }
-            }
         }
         viewModelScope.launch {
             authRepository.restoreSession()
@@ -125,23 +107,6 @@ class ProfileViewModel @Inject constructor(
                 refreshStarred()
             }
         }
-    }
-
-    fun startWebOAuth(clientId: String, clientSecret: String) {
-        viewModelScope.launch {
-            authError.value = null
-            authRepository.buildWebOAuthAuthorizeUrl(clientId, clientSecret)
-                .onSuccess { url ->
-                    pendingWebAuthUrl.value = url
-                }
-                .onFailure { e ->
-                    authError.value = e.localizedMessage ?: "无法发起浏览器授权"
-                }
-        }
-    }
-
-    fun consumeWebAuthUrl() {
-        pendingWebAuthUrl.value = null
     }
 
     fun startDeviceFlow(clientId: String) {
@@ -283,8 +248,6 @@ class ProfileViewModel @Inject constructor(
 
     private data class OAuthAndAiBundle(
         val clientId: String,
-        val clientSecret: String,
-        val webAuthUrl: String?,
         val aiConfig: AiConfig,
         val isTestingAi: Boolean
     )

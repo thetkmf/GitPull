@@ -8,6 +8,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +33,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -60,7 +63,10 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,6 +97,7 @@ fun RepoDetailScreen(
     onBack: () -> Unit,
     onNavigateToLogin: () -> Unit,
     modifier: Modifier = Modifier,
+    collapseMetadataOnOpen: Boolean = false,
     viewModel: RepoDetailViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -160,7 +167,8 @@ fun RepoDetailScreen(
         }
     ) { innerPadding ->
         when {
-            state.isLoading -> {
+            // 有本地缓存时直接展示内容，后台刷新期间不再整页 loading
+            state.isLoading && state.detail == null -> {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -242,48 +250,62 @@ fun RepoDetailScreen(
                             detail = detail,
                             readmeHtml = state.readmeHtml,
                             isDark = isDark,
+                            isLoading = state.isLoading,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
                         )
                     }
                 } else {
-                    // Phone / Medium: compact header + scrollable README WebView
+                    // Phone / Medium: 从 README 进入时自动折叠顶部卡片与 AI 汇总，直接展示 README
+                    var topExpanded by rememberSaveable(owner, repo) {
+                        mutableStateOf(!collapseMetadataOnOpen)
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp)
-                        ) {
-                            RepoMetadataCard(
-                                detail = detail,
-                                isStarred = state.isStarred,
-                                onToggleStar = viewModel::toggleStar,
-                                onCopyClone = {
-                                    copyCloneCommand(context, detail.cloneUrl)
-                                    viewModel.showMessage("已复制 git clone 命令")
-                                },
-                                onOpenHomepage = { url -> BrowserLauncher.openUrl(context, url) }
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            DetailAiSummaryCard(
-                                aiConfigured = state.aiConfigured,
-                                summary = state.aiSummary,
-                                isSummarizing = state.isSummarizing,
-                                aiError = state.aiError,
-                                onSummarize = { force -> viewModel.summarizeReadme(force) },
-                                onGoConfigure = onNavigateToLogin
-                            )
+                        DetailTopSummaryBar(
+                            detail = detail,
+                            expanded = topExpanded,
+                            hasAiSummary = state.aiSummary != null,
+                            isSummarizing = state.isSummarizing,
+                            onToggle = { topExpanded = !topExpanded }
+                        )
+                        if (topExpanded) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+                            ) {
+                                RepoMetadataCard(
+                                    detail = detail,
+                                    isStarred = state.isStarred,
+                                    onToggleStar = viewModel::toggleStar,
+                                    onCopyClone = {
+                                        copyCloneCommand(context, detail.cloneUrl)
+                                        viewModel.showMessage("已复制 git clone 命令")
+                                    },
+                                    onOpenHomepage = { url -> BrowserLauncher.openUrl(context, url) }
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                DetailAiSummaryCard(
+                                    aiConfigured = state.aiConfigured,
+                                    summary = state.aiSummary,
+                                    isSummarizing = state.isSummarizing,
+                                    aiError = state.aiError,
+                                    onSummarize = { force -> viewModel.summarizeReadme(force) },
+                                    onGoConfigure = onNavigateToLogin
+                                )
+                            }
                         }
                         HorizontalDivider()
                         ReadmeContainer(
                             detail = detail,
                             readmeHtml = state.readmeHtml,
                             isDark = isDark,
+                            isLoading = state.isLoading,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -291,6 +313,108 @@ fun RepoDetailScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DetailTopSummaryBar(
+    detail: RepoDetail,
+    expanded: Boolean,
+    hasAiSummary: Boolean,
+    isSummarizing: Boolean,
+    onToggle: () -> Unit
+) {
+    val shape = RoundedCornerShape(14.dp)
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = shape,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .clip(shape)
+            .clickable(onClick = onToggle)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            AsyncImage(
+                model = detail.avatarUrl,
+                contentDescription = detail.owner,
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${detail.owner}/${detail.name}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Outlined.StarBorder,
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(
+                        text = formatDetailCount(detail.totalStars),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.CallSplit,
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(
+                        text = formatDetailCount(detail.forks),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    detail.language?.let { lang ->
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = lang,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            if (isSummarizing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            } else if (hasAiSummary) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = "AI 已汇总",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                contentDescription = if (expanded) "收起仓库信息与 AI 汇总" else "展开仓库信息与 AI 汇总",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -448,21 +572,42 @@ private fun StatChip(icon: androidx.compose.ui.graphics.vector.ImageVector, text
     }
 }
 
+private class ReadmeWebViewState {
+    var loadedKey: String? = null
+    var pendingRestoreScrollY: Int? = null
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun ReadmeContainer(
     detail: RepoDetail,
     readmeHtml: String?,
     isDark: Boolean,
+    isLoading: Boolean,
     modifier: Modifier = Modifier
 ) {
     if (readmeHtml.isNullOrBlank()) {
         Box(modifier = modifier.padding(24.dp), contentAlignment = Alignment.Center) {
-            Text(
-                text = "该仓库暂无 README 文档",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (isLoading) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(24.dp),
+                        strokeWidth = 2.5.dp
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "正在加载 README…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                Text(
+                    text = "该仓库暂无 README 文档",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
         return
     }
@@ -471,6 +616,9 @@ private fun ReadmeContainer(
         wrapWithGitHubMarkdownCss(readmeHtml, isDark)
     }
     val baseUrl = "https://github.com/${detail.owner}/${detail.name}/raw/${detail.defaultBranch}/"
+    // 只有内容真正变化（README/仓库/主题）时才重新加载，避免父级重组（如展开/收起卡片）把 README 滚回顶部
+    val contentKey = baseUrl + styledHtml
+    val webState = remember { ReadmeWebViewState() }
 
     AndroidView(
         modifier = modifier,
@@ -495,11 +643,31 @@ private fun ReadmeContainer(
                         }
                         return false
                     }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        val restoreY = webState.pendingRestoreScrollY ?: return
+                        webState.pendingRestoreScrollY = null
+                        if (view != null) {
+                            // 主题切换等被动重载后恢复到原来的阅读位置
+                            view.post { view.scrollTo(0, restoreY) }
+                        }
+                    }
                 }
             }
         },
         update = { webView ->
-            webView.loadDataWithBaseURL(baseUrl, styledHtml, "text/html", "UTF-8", null)
+            if (webState.loadedKey != contentKey) {
+                val isReload = webState.loadedKey != null
+                val previousScrollY = if (isReload) webView.scrollY else 0
+                webState.loadedKey = contentKey
+                webState.pendingRestoreScrollY = if (isReload) previousScrollY else null
+                webView.setBackgroundColor(
+                    if (isDark) android.graphics.Color.parseColor("#0D1117")
+                    else android.graphics.Color.WHITE
+                )
+                webView.loadDataWithBaseURL(baseUrl, styledHtml, "text/html", "UTF-8", null)
+            }
         }
     )
 }

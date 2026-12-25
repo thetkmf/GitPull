@@ -1,6 +1,5 @@
 package com.gitpulse.app
 
-import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -66,7 +65,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleOAuthIntent(intent)
         lifecycleScope.launch {
             authRepository.restoreSession()
             if (authRepository.authState.value is AuthState.LoggedIn) {
@@ -98,26 +96,6 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleOAuthIntent(intent)
-    }
-
-    private fun handleOAuthIntent(intent: Intent?) {
-        val data = intent?.data ?: return
-        if (data.scheme == "gitpull" && data.host == "oauth" && data.path?.startsWith("/callback") == true) {
-            val code = data.getQueryParameter("code")
-            val state = data.getQueryParameter("state")
-            lifecycleScope.launch {
-                authRepository.handleOAuthDeepLinkCallback(code, state)
-                    .onSuccess {
-                        starRepository.refreshStarred()
-                    }
-            }
-        }
-    }
 }
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
@@ -135,14 +113,22 @@ private fun GitPulseApp(
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var detailOwner by rememberSaveable { mutableStateOf<String?>(null) }
     var detailRepo by rememberSaveable { mutableStateOf<String?>(null) }
+    var detailCollapseTop by rememberSaveable { mutableStateOf(false) }
 
     val openRepo: (String, String) -> Unit = { owner, repo ->
         detailOwner = owner
         detailRepo = repo
+        detailCollapseTop = false
+    }
+    val openReadme: (String, String) -> Unit = { owner, repo ->
+        detailOwner = owner
+        detailRepo = repo
+        detailCollapseTop = true
     }
     val closeDetail: () -> Unit = {
         detailOwner = null
         detailRepo = null
+        detailCollapseTop = false
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -159,7 +145,8 @@ private fun GitPulseApp(
                 onNavigateToLogin = {
                     closeDetail()
                     selectedTab = MainTab.PROFILE.ordinal
-                }
+                },
+                collapseMetadataOnOpen = detailCollapseTop
             )
             return@BoxWithConstraints
         }
@@ -206,6 +193,7 @@ private fun GitPulseApp(
                         themeMode = themeMode,
                         onCycleThemeMode = onCycleThemeMode,
                         onOpenRepo = openRepo,
+                        onOpenReadme = openReadme,
                         onNavigateToProfile = { selectedTab = MainTab.PROFILE.ordinal },
                         modifier = Modifier
                             .weight(1f)
@@ -240,6 +228,7 @@ private fun GitPulseApp(
                     themeMode = themeMode,
                     onCycleThemeMode = onCycleThemeMode,
                     onOpenRepo = openRepo,
+                    onOpenReadme = openReadme,
                     onNavigateToProfile = { selectedTab = MainTab.PROFILE.ordinal },
                     modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding())
                 )
@@ -255,6 +244,7 @@ private fun MainTabContent(
     themeMode: AppThemeMode,
     onCycleThemeMode: () -> Unit,
     onOpenRepo: (owner: String, repo: String) -> Unit,
+    onOpenReadme: (owner: String, repo: String) -> Unit,
     onNavigateToProfile: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -265,7 +255,8 @@ private fun MainTabContent(
             onCycleThemeMode = onCycleThemeMode,
             onOpenRepo = onOpenRepo,
             onNavigateToLogin = onNavigateToProfile,
-            modifier = modifier
+            modifier = modifier,
+            onOpenReadme = onOpenReadme
         )
         MainTab.SEARCH -> SearchScreen(
             layoutType = layoutType,

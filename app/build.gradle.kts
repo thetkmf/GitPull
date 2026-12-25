@@ -23,9 +23,7 @@ android {
       if (file.exists()) file.inputStream().use { load(it) }
     }
     val oauthClientId = localProps.getProperty("GITHUB_OAUTH_CLIENT_ID", "Ov23liZ7lafCPKnk7ZlA")
-    val oauthClientSecret = localProps.getProperty("GITHUB_OAUTH_CLIENT_SECRET", "")
     buildConfigField("String", "GITHUB_OAUTH_CLIENT_ID", "\"$oauthClientId\"")
-    buildConfigField("String", "GITHUB_OAUTH_CLIENT_SECRET", "\"$oauthClientSecret\"")
   }
 
   buildTypes {

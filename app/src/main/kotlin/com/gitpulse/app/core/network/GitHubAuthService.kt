@@ -44,14 +44,4 @@ interface GitHubAuthService {
         @Field("device_code") deviceCode: String,
         @Field("grant_type") grantType: String = "urn:ietf:params:oauth:grant-type:device_code"
     ): AccessTokenResponse
-
-    @FormUrlEncoded
-    @Headers("Accept: application/json")
-    @POST("login/oauth/access_token")
-    suspend fun exchangeCodeForToken(
-        @Field("client_id") clientId: String,
-        @Field("client_secret") clientSecret: String,
-        @Field("code") code: String,
-        @Field("redirect_uri") redirectUri: String
-    ): AccessTokenResponse
 }

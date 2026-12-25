@@ -3,6 +3,7 @@ package com.gitpulse.app.feature.trending
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,13 +14,17 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -29,14 +34,13 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.outlined.BrightnessAuto
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Description
@@ -54,11 +58,9 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -74,19 +76,32 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
@@ -98,6 +113,7 @@ import com.gitpulse.app.data.model.TrendingLanguage
 import com.gitpulse.app.data.model.TrendingRepo
 import com.gitpulse.app.data.model.TrendingSince
 import com.gitpulse.app.data.repository.AiRepoSummary
+import kotlinx.coroutines.flow.distinctUntilChanged
 import java.util.Locale
 
 private val StarGold = Color(0xFFE3B341)
@@ -111,6 +127,7 @@ fun TrendingScreen(
     onOpenRepo: (owner: String, repo: String) -> Unit,
     onNavigateToLogin: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenReadme: (owner: String, repo: String) -> Unit = onOpenRepo,
     viewModel: TrendingViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -131,7 +148,72 @@ fun TrendingScreen(
         viewModel.consumeSnackbar()
     }
 
+    val isImmersive = state.viewMode == TrendingViewMode.IMMERSIVE_PAGER && state.repos.isNotEmpty()
+
     Box(modifier = modifier.fillMaxSize()) {
+        if (isImmersive) {
+            // 沉浸刷屏：隐藏顶栏与筛选栏，整屏一页，上下滑切换（TikTok 式）
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                MaterialTheme.colorScheme.surface,
+                                MaterialTheme.colorScheme.surface
+                            )
+                        )
+                    )
+            ) {
+                ImmersiveTrendingPager(
+                    state = state,
+                    initialPage = viewModel.pagerIndex,
+                    onPageChanged = viewModel::onPagerPageChanged,
+                    onRequestSummary = viewModel::ensureAiSummary,
+                    onToggleStar = viewModel::toggleStar,
+                    onOpenRepo = onOpenRepo,
+                    onOpenReadme = onOpenReadme,
+                    onCopyClone = { repo ->
+                        copyCloneUrl(context, "https://github.com/${repo.fullName}.git")
+                        viewModel.showMessage("已复制 git clone 命令")
+                    },
+                    onGoConfigureAi = onNavigateToLogin,
+                    onLoadMore = viewModel::loadMore,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // 顶部悬浮控制按钮
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(end = 8.dp, top = 4.dp)
+                ) {
+                    ImmersiveOverlayButton(
+                        icon = Icons.Outlined.ViewAgenda,
+                        contentDescription = "切换为卡片列表模式",
+                        onClick = { viewModel.toggleViewMode() }
+                    )
+                    ImmersiveOverlayButton(
+                        icon = when (themeMode) {
+                            AppThemeMode.SYSTEM -> Icons.Outlined.BrightnessAuto
+                            AppThemeMode.LIGHT -> Icons.Outlined.LightMode
+                            AppThemeMode.DARK -> Icons.Outlined.DarkMode
+                        },
+                        contentDescription = "切换主题：${themeMode.label}",
+                        onClick = onCycleThemeMode
+                    )
+                    ImmersiveOverlayButton(
+                        icon = Icons.Outlined.Refresh,
+                        contentDescription = "刷新",
+                        onClick = { viewModel.refresh() }
+                    )
+                }
+            }
+        } else {
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(
                 title = {
@@ -253,21 +335,6 @@ fun TrendingScreen(
                     }
                 }
 
-                state.viewMode == TrendingViewMode.IMMERSIVE_PAGER -> {
-                    ImmersiveTrendingPager(
-                        state = state,
-                        onEnsureSummary = viewModel::ensureAiSummary,
-                        onToggleStar = viewModel::toggleStar,
-                        onOpenRepo = onOpenRepo,
-                        onCopyClone = { repo ->
-                            copyCloneUrl(context, "https://github.com/${repo.fullName}.git")
-                            viewModel.showMessage("已复制 git clone 命令")
-                        },
-                        onGoConfigureAi = onNavigateToLogin,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
                 else -> {
                     PullToRefreshBox(
                         isRefreshing = state.isRefreshing && state.repos.isNotEmpty(),
@@ -306,6 +373,14 @@ fun TrendingScreen(
                                         onClick = { onOpenRepo(repo.owner, repo.name) }
                                     )
                                 }
+                                if (state.hasMore) {
+                                    item(
+                                        key = "load_more_footer",
+                                        span = StaggeredGridItemSpan.FullLine
+                                    ) {
+                                        LoadMoreFooter(onLoadMore = viewModel::loadMore)
+                                    }
+                                }
                             }
                         } else {
                             LazyColumn(
@@ -334,11 +409,17 @@ fun TrendingScreen(
                                         onClick = { onOpenRepo(repo.owner, repo.name) }
                                     )
                                 }
+                                if (state.hasMore) {
+                                    item(key = "load_more_footer") {
+                                        LoadMoreFooter(onLoadMore = viewModel::loadMore)
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+        }
         }
 
         SnackbarHost(
@@ -350,253 +431,560 @@ fun TrendingScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+private const val PREFETCH_DISTANCE = 2
+
 @Composable
 private fun ImmersiveTrendingPager(
     state: TrendingUiState,
-    onEnsureSummary: (TrendingRepo, Boolean) -> Unit,
+    initialPage: Int,
+    onPageChanged: (Int) -> Unit,
+    onRequestSummary: (TrendingRepo, Boolean) -> Unit,
     onToggleStar: (TrendingRepo) -> Unit,
     onOpenRepo: (owner: String, repo: String) -> Unit,
+    onOpenReadme: (owner: String, repo: String) -> Unit,
     onCopyClone: (TrendingRepo) -> Unit,
     onGoConfigureAi: () -> Unit,
+    onLoadMore: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val pagerState = rememberPagerState(pageCount = { state.repos.size })
+    // 从 ViewModel 恢复上次停留的页码：进详情返回、切换卡片模式或 Tab 后不会回到第 1 条
+    val restoredPage = initialPage.coerceIn(0, (state.repos.size - 1).coerceAtLeast(0))
+    val pagerState = rememberPagerState(
+        initialPage = restoredPage,
+        pageCount = { state.repos.size }
+    )
 
-    LaunchedEffect(pagerState.currentPage, state.repos, state.aiConfigConfigured) {
-        val repo = state.repos.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
-        if (state.aiConfigConfigured) {
-            onEnsureSummary(repo, false)
-        }
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { page -> onPageChanged(page) }
+    }
+
+    // 距离已加载内容末尾还有 2 页时提前加载下一批（每批 5 条），等用户滑到新页面时已经就绪
+    LaunchedEffect(pagerState, state.repos.size, state.hasMore) {
+        if (!state.hasMore) return@LaunchedEffect
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { page ->
+                if (page >= state.repos.size - PREFETCH_DISTANCE) {
+                    onLoadMore()
+                }
+            }
     }
 
     VerticalPager(
         state = pagerState,
         modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        pageSpacing = 14.dp
+        beyondViewportPageCount = 1,
+        key = { page -> state.repos.getOrNull(page)?.fullName ?: page }
     ) { page ->
-        val repo = state.repos[page]
+        val repo = state.repos.getOrNull(page) ?: return@VerticalPager
         val key = repo.fullName.lowercase()
-        val isStarred = key in state.starredFullNames
-        val summary = state.aiSummaries[key]
-        val isSummarizing = key in state.summarizingRepos
-        val aiError = state.aiErrors[key]
+        ImmersiveRepoPage(
+            repo = repo,
+            totalCount = state.totalCount,
+            since = state.since,
+            sinceLabel = state.since.label,
+            snapshots = state.starSnapshots[key].orEmpty(),
+            isStarred = key in state.starredFullNames,
+            isLastPage = page == state.repos.lastIndex,
+            hasMore = state.hasMore,
+            aiConfigured = state.aiConfigConfigured,
+            summary = state.aiSummaries[key],
+            isSummarizing = key in state.summarizingRepos,
+            aiError = state.aiErrors[key],
+            onRequestSummary = { forceRefresh -> onRequestSummary(repo, forceRefresh) },
+            onToggleStar = { onToggleStar(repo) },
+            onOpenRepo = { onOpenRepo(repo.owner, repo.name) },
+            onOpenReadme = { onOpenReadme(repo.owner, repo.name) },
+            onCopyClone = { onCopyClone(repo) },
+            onGoConfigureAi = onGoConfigureAi
+        )
+    }
+}
 
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ImmersiveRepoPage(
+    repo: TrendingRepo,
+    totalCount: Int,
+    since: TrendingSince,
+    sinceLabel: String,
+    snapshots: List<StarSnapshot>,
+    isStarred: Boolean,
+    isLastPage: Boolean,
+    hasMore: Boolean,
+    aiConfigured: Boolean,
+    summary: AiRepoSummary?,
+    isSummarizing: Boolean,
+    aiError: String?,
+    onRequestSummary: (Boolean) -> Unit,
+    onToggleStar: () -> Unit,
+    onOpenRepo: () -> Unit,
+    onOpenReadme: () -> Unit,
+    onCopyClone: () -> Unit,
+    onGoConfigureAi: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    // 点击 AI 翻译后（生成中 / 已有结果 / 失败重试）AI 区域自动撑满剩余卡片；可收起回趋势图
+    var aiCollapsed by rememberSaveable(repo.fullName) { mutableStateOf(false) }
+    val hasAiContent = summary != null || isSummarizing || aiError != null
+    val showAiPanel = hasAiContent && !aiCollapsed
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(start = 20.dp, end = 16.dp, top = 6.dp, bottom = 18.dp)
         ) {
-            ElevatedCard(
-                modifier = Modifier
-                    .widthIn(max = 720.dp)
-                    .fillMaxSize(),
-                shape = RoundedCornerShape(24.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(20.dp)
+            // 顶部：排名 + 周期增长
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    color = colorScheme.primary,
+                    shape = RoundedCornerShape(999.dp)
                 ) {
-                    // Top rank + swipe hint
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                    Text(
+                        text = "#${repo.rank} / ${totalCount.coerceAtLeast(repo.rank)}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colorScheme.onPrimary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+                if (repo.starsInPeriod > 0) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        color = colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(999.dp)
                     ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(999.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = colorScheme.onSecondaryContainer
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "#${repo.rank} / ${state.repos.size}",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                text = "+${formatCount(repo.starsInPeriod)} $sinceLabel",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colorScheme.onSecondaryContainer
                             )
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        if (repo.starsInPeriod > 0) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                shape = RoundedCornerShape(999.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(14.dp),
-                                        tint = MaterialTheme.colorScheme.onSecondaryContainer
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "+${formatCount(repo.starsInPeriod)} ${state.since.label}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // 作者与仓库名
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AsyncImage(
+                    model = repo.avatarUrl,
+                    contentDescription = repo.owner,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(colorScheme.surfaceVariant)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = repo.owner,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = repo.name,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!repo.language.isNullOrBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .clip(CircleShape)
+                                .background(parseLanguageColor(repo.languageColorHex))
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (page < state.repos.lastIndex) "上滑下一个 ↑" else "已到最后一条",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = repo.language ?: "",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
                         )
                     }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Outlined.StarBorder,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp),
+                        tint = colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "${formatCount(repo.totalStars)} Stars",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colorScheme.onSurfaceVariant
+                    )
+                }
+                if (repo.forks > 0) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.CallSplit,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "${formatCount(repo.forks)} Forks",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+            if (repo.description.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = repo.description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
-                    // Scrollable main content
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            AsyncImage(
-                                model = repo.avatarUrl,
-                                contentDescription = repo.owner,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = repo.owner,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // 剩余卡片空间：未使用 AI 时展示近一周上升趋势折线图；AI 生成后自动占满
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                if (showAiPanel) {
+                    AiSummaryPanel(
+                        summary = summary,
+                        isLoading = isSummarizing,
+                        errorMessage = aiError,
+                        onRegenerate = { onRequestSummary(true) },
+                        onRetry = { onRequestSummary(summary != null) },
+                        onCollapse = if (summary != null) ({ aiCollapsed = true }) else null,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        AiCtaBar(
+                            isConfigured = aiConfigured,
+                            hasCachedSummary = summary != null,
+                            onGenerate = { onRequestSummary(false) },
+                            onExpandCached = { aiCollapsed = false },
+                            onGoConfigure = onGoConfigureAi
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        WeeklyStarTrendCard(
+                            repo = repo,
+                            since = since,
+                            snapshots = snapshots,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = when {
+                    !isLastPage -> "上滑看下一个 ↑"
+                    hasMore -> "正在加载更多…"
+                    else -> "已到最后一条"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = colorScheme.onSurfaceVariant
+            )
+        }
+
+        // 右侧操作栏（TikTok 式）
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 10.dp, bottom = 40.dp)
+        ) {
+            RailActionButton(
+                icon = if (isStarred) Icons.Rounded.Star else Icons.Outlined.StarBorder,
+                label = if (isStarred) "已 Star" else "Star",
+                contentDescription = if (isStarred) "取消 Star" else "Star 仓库",
+                tint = if (isStarred) StarGold else colorScheme.onSurface,
+                onClick = onToggleStar
+            )
+            RailActionButton(
+                icon = Icons.Outlined.Description,
+                label = "README",
+                contentDescription = "查看完整 README",
+                onClick = onOpenReadme
+            )
+            RailActionButton(
+                icon = Icons.Outlined.ContentCopy,
+                label = "Clone",
+                contentDescription = "复制 git clone 命令",
+                onClick = onCopyClone
+            )
+        }
+    }
+}
+
+@Composable
+private fun RailActionButton(
+    icon: ImageVector,
+    label: String,
+    contentDescription: String,
+    onClick: () -> Unit,
+    tint: Color = MaterialTheme.colorScheme.onSurface
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 3.dp
+        ) {
+            IconButton(onClick = onClick, modifier = Modifier.size(52.dp)) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = tint,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+private fun ImmersiveOverlayButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        IconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AiSummaryPanel(
+    summary: AiRepoSummary?,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onRegenerate: () -> Unit,
+    onRetry: () -> Unit,
+    onCollapse: (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        color = colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(20.dp),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "AI 翻译与速览",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                when {
+                    isLoading -> CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+
+                    summary != null -> {
+                        TextButton(onClick = onRegenerate) {
+                            Text("重新生成")
+                        }
+                        if (onCollapse != null) {
+                            IconButton(
+                                onClick = onCollapse,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "收起 AI 结果",
+                                    modifier = Modifier.size(18.dp)
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            when {
+                isLoading -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(28.dp),
+                                strokeWidth = 3.dp
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "AI 正在阅读 README 并生成中文速览…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+
+                summary != null -> {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = summary.translatedDescription,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colorScheme.onSurface,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    // 右侧操作栏悬浮在卡片之上，正文区预留出右下方避让空间，保证文字不被按钮遮挡
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(end = 36.dp)
+                    ) {
+                        Surface(
+                            color = colorScheme.surface,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(12.dp)
+                            ) {
                                 Text(
-                                    text = repo.name,
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 2,
+                                    text = "核心看点",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = summary.summaryPoints,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colorScheme.onSurfaceVariant,
+                                    lineHeight = 22.sp,
+                                    maxLines = 14,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            itemVerticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (!repo.language.isNullOrBlank()) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(11.dp)
-                                            .clip(CircleShape)
-                                            .background(parseLanguageColor(repo.languageColorHex))
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = repo.language,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Outlined.StarBorder,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(17.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "${formatCount(repo.totalStars)} Stars",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (repo.forks > 0) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Outlined.CallSplit,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "${formatCount(repo.forks)} Forks",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-
-                        if (repo.description.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Text(
-                                text = repo.description,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        // AI Live Translation & Summary Hero Card
-                        AiSummaryBox(
-                            isConfigured = state.aiConfigConfigured,
-                            summary = summary,
-                            isLoading = isSummarizing,
-                            errorMessage = aiError,
-                            onRefresh = { onEnsureSummary(repo, true) },
-                            onGoConfigure = onGoConfigureAi
+                    }
+                    if (errorMessage != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colorScheme.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "由 ${summary.modelName} 生成 · 已本地缓存",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
-                    Spacer(modifier = Modifier.height(12.dp))
-                    HorizontalDivider()
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // Bottom Action Bar
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
+                errorMessage != null -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Button(onClick = { onOpenRepo(repo.owner, repo.name) }) {
-                            Icon(
-                                imageVector = Icons.Outlined.Description,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = errorMessage,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colorScheme.error,
+                                textAlign = TextAlign.Center,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("查看完整 README")
-                        }
-                        FilledTonalButton(onClick = { onToggleStar(repo) }) {
-                            Icon(
-                                imageVector = if (isStarred) Icons.Rounded.Star else Icons.Outlined.StarBorder,
-                                contentDescription = null,
-                                tint = if (isStarred) StarGold else MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (isStarred) "已 Star" else "Star")
-                        }
-                        OutlinedButton(onClick = { onCopyClone(repo) }) {
-                            Icon(
-                                imageVector = Icons.Outlined.ContentCopy,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Clone")
+                            Spacer(modifier = Modifier.height(12.dp))
+                            FilledTonalButton(onClick = onRetry) {
+                                Text("重试生成")
+                            }
                         }
                     }
                 }
@@ -606,105 +994,336 @@ private fun ImmersiveTrendingPager(
 }
 
 @Composable
-private fun AiSummaryBox(
+private fun AiCtaBar(
     isConfigured: Boolean,
-    summary: AiRepoSummary?,
-    isLoading: Boolean,
-    errorMessage: String?,
-    onRefresh: () -> Unit,
+    hasCachedSummary: Boolean,
+    onGenerate: () -> Unit,
+    onExpandCached: () -> Unit,
     onGoConfigure: () -> Unit
 ) {
+    val colorScheme = MaterialTheme.colorScheme
+    when {
+        !isConfigured -> {
+            Surface(
+                color = colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "AI 翻译与速览",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "配置大模型 API Key 后可用",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    TextButton(onClick = onGoConfigure) {
+                        Text("去配置")
+                    }
+                }
+            }
+        }
+
+        hasCachedSummary -> {
+            FilledTonalButton(
+                onClick = onExpandCached,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("查看 AI 翻译与速览")
+            }
+        }
+
+        else -> {
+            FilledTonalButton(
+                onClick = onGenerate,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("生成 AI 翻译与速览")
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeeklyStarTrendCard(
+    repo: TrendingRepo,
+    since: TrendingSince,
+    snapshots: List<StarSnapshot>,
+    modifier: Modifier = Modifier
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val trend = remember(repo.fullName, repo.totalStars, repo.starsInPeriod, since, snapshots) {
+        buildWeeklyStarTrend(repo, since, snapshots = snapshots)
+    }
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth()
+        color = colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(20.dp),
+        modifier = modifier
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
+                    imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = colorScheme.primary,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "AI 实时翻译与速览",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f)
-                )
-                if (isConfigured && !isLoading) {
-                    TextButton(onClick = onRefresh) {
-                        Text(if (summary != null) "重新生成" else "立即生成")
-                    }
-                }
-            }
-
-            when {
-                !isConfigured -> {
-                    Spacer(modifier = Modifier.height(4.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "配置大模型 API Key（支持 DeepSeek / 通义千问 / 硅基流动 / Gemini / OpenAI）后，刷到每个热点项目将自动翻译并提炼中文核心看点。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = "近 7 天 Star 上升趋势",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    FilledTonalButton(onClick = onGoConfigure) {
-                        Text("去配置大模型 API")
-                    }
-                }
-
-                isLoading -> {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "AI 正在阅读 README 并生成中文速览...",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                errorMessage != null -> {
-                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-
-                summary != null -> {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = summary.translatedDescription,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (summary.summaryPoints.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = summary.summaryPoints,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "由 ${summary.modelName} 生成 · 已本地缓存",
+                        text = trend.sourceLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                        color = colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (trend.weeklyGain > 0) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Surface(
+                        color = colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = "+${formatCount(trend.weeklyGain)} 近7天",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(end = 40.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(46.dp)
+                        .padding(vertical = 6.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = formatCount(trend.endStars),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = formatCount(trend.startStars),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                    )
+                }
+                StarTrendChart(
+                    trend = trend,
+                    lineColor = colorScheme.primary,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                )
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 46.dp, end = 40.dp)
+            ) {
+                trend.points.forEach { point ->
+                    Text(
+                        text = point.dateLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.sp,
+                        color = if (point.isToday) {
+                            colorScheme.primary
+                        } else {
+                            colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                        },
+                        fontWeight = if (point.isToday) FontWeight.Bold else FontWeight.Normal,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun StarTrendChart(
+    trend: WeeklyStarTrend,
+    lineColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val fillBrush = remember(lineColor) {
+        Brush.verticalGradient(
+            colors = listOf(
+                lineColor.copy(alpha = 0.34f),
+                lineColor.copy(alpha = 0.02f)
+            )
+        )
+    }
+    Canvas(modifier = modifier.padding(vertical = 6.dp)) {
+        val points = trend.points
+        val count = points.size
+        if (count < 2) return@Canvas
+
+        val chartWidth = size.width
+        val chartHeight = size.height
+        val minValue = points.minOf { it.cumulativeStars }.toFloat()
+        val maxValue = points.maxOf { it.cumulativeStars }.toFloat()
+        val isFlat = maxValue == minValue
+        val range = (maxValue - minValue).takeIf { it > 0f } ?: 1f
+        val extra = range * 0.18f
+        val low = if (isFlat) minValue - 1f else minValue - extra
+        val high = if (isFlat) maxValue + 1f else maxValue + extra
+        val span = (high - low).takeIf { it > 0f } ?: 1f
+
+        val gridColor = lineColor.copy(alpha = 0.12f)
+        for (i in 0..2) {
+            val y = chartHeight * i / 2f
+            drawLine(
+                color = gridColor,
+                start = Offset(0f, y),
+                end = Offset(chartWidth, y),
+                strokeWidth = 1.5f
+            )
+        }
+
+        val cellWidth = chartWidth / count
+        val coords = points.mapIndexed { index, point ->
+            val x = cellWidth * (index + 0.5f)
+            val y = chartHeight - ((point.cumulativeStars - low) / span) * chartHeight
+            Offset(x, y.coerceIn(2f, chartHeight - 2f))
+        }
+
+        // 平滑曲线：用相邻点中点作为贝塞尔控制点
+        val linePath = Path().apply {
+            moveTo(coords.first().x, coords.first().y)
+            for (i in 1 until coords.size) {
+                val prev = coords[i - 1]
+                val cur = coords[i]
+                val midX = (prev.x + cur.x) / 2f
+                cubicTo(midX, prev.y, midX, cur.y, cur.x, cur.y)
+            }
+        }
+        val fillPath = Path().apply {
+            addPath(linePath)
+            lineTo(coords.last().x, chartHeight)
+            lineTo(coords.first().x, chartHeight)
+            close()
+        }
+        drawPath(path = fillPath, brush = fillBrush)
+        drawPath(
+            path = linePath,
+            color = lineColor,
+            style = Stroke(
+                width = 2.5.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        )
+
+        coords.forEachIndexed { index, offset ->
+            if (index == coords.lastIndex) {
+                drawCircle(
+                    color = lineColor.copy(alpha = 0.22f),
+                    radius = 8.dp.toPx(),
+                    center = offset
+                )
+                drawCircle(
+                    color = lineColor,
+                    radius = 4.dp.toPx(),
+                    center = offset
+                )
+            } else {
+                drawCircle(
+                    color = lineColor.copy(alpha = 0.85f),
+                    radius = 2.5.dp.toPx(),
+                    center = offset
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoadMoreFooter(onLoadMore: () -> Unit) {
+    LaunchedEffect(Unit) {
+        onLoadMore()
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "正在加载更多…",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

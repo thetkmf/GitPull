@@ -11,12 +11,14 @@ import com.gitpulse.app.data.repository.ReadHistoryRepository
 import com.gitpulse.app.data.repository.RepoDetailRepository
 import com.gitpulse.app.data.repository.StarRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -54,6 +56,7 @@ class RepoDetailViewModel @Inject constructor(
     private val promptLogin = MutableStateFlow(false)
     private val isSummarizing = MutableStateFlow(false)
     private val aiError = MutableStateFlow<String?>(null)
+    private var fetchJob: Job? = null
 
     private val aiAuxFlow = combine(
         aiSummaryRepository.configFlow.map { it.isConfigured },
@@ -109,7 +112,7 @@ class RepoDetailViewModel @Inject constructor(
         viewModelScope.launch {
             readHistoryRepository.markAsRead(owner, repo)
         }
-        if (currentTarget.value == target && detail.value != null) return
+        if (currentTarget.value == target && (detail.value != null || fetchJob?.isActive == true)) return
         currentTarget.value = target
         fetch(owner, repo)
     }
@@ -119,21 +122,44 @@ class RepoDetailViewModel @Inject constructor(
         fetch(owner, repo)
     }
 
+    /**
+     * 缓存优先：先展示本地最近一次成功获取的详情/README，再在后台联网刷新并覆盖。
+     * 没有缓存时等价于原来的整页加载；联网失败但有缓存时保留缓存内容并提示。
+     */
     private fun fetch(owner: String, repo: String) {
-        viewModelScope.launch {
+        fetchJob?.cancel()
+        val target = owner to repo
+        fetchJob = viewModelScope.launch {
             isLoading.value = true
             errorMessage.value = null
-            detail.value = null
-            readmeHtml.value = null
+            val cached = detailRepository.getCached(owner, repo)
+            if (!isActive) return@launch
+            if (cached != null) {
+                detail.value = cached.detail
+                readmeHtml.value = cached.readmeHtml
+            } else {
+                detail.value = null
+                readmeHtml.value = null
+            }
             detailRepository.fetchRepoDetailAndReadme(owner, repo)
                 .onSuccess { bundle ->
-                    detail.value = bundle.detail
-                    readmeHtml.value = bundle.readmeHtml
+                    if (isActive && currentTarget.value == target) {
+                        detail.value = bundle.detail
+                        readmeHtml.value = bundle.readmeHtml
+                    }
                 }
                 .onFailure { e ->
-                    errorMessage.value = e.localizedMessage ?: "加载仓库详情失败"
+                    if (isActive && currentTarget.value == target) {
+                        if (detail.value == null) {
+                            errorMessage.value = e.localizedMessage ?: "加载仓库详情失败"
+                        } else {
+                            snackbarMessage.value = "网络不可用，已显示本地缓存"
+                        }
+                    }
                 }
-            isLoading.value = false
+            if (isActive && currentTarget.value == target) {
+                isLoading.value = false
+            }
         }
     }
 
